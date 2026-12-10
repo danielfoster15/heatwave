@@ -19,3 +19,21 @@ export async function saveFile(blob: Blob, fileName: string): Promise<void> {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
+
+/** Whether this device can hand a file straight to other apps or nearby devices (the share sheet, AirDrop…). */
+export function canShareFile(file: File): boolean {
+  try {
+    return typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
+}
+
+export async function shareFile(file: File): Promise<void> {
+  try {
+    await navigator.share({ files: [file], title: file.name });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') return; // closed the share sheet
+    throw err;
+  }
+}

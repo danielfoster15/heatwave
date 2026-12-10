@@ -55,12 +55,9 @@ function done(tx: IDBTransaction): Promise<void> {
 
 export class SetStore {
   private readonly db: IDBDatabase;
-  /** Audio already stored, so autosaves don't rewrite large files. */
-  private readonly knownAudio: Set<string>;
 
-  private constructor(db: IDBDatabase, audioKeys: string[]) {
+  private constructor(db: IDBDatabase) {
     this.db = db;
-    this.knownAudio = new Set(audioKeys);
   }
 
   /** Opens the store, or resolves null where this browser can't keep data (e.g. some private modes). */
@@ -73,9 +70,7 @@ export class SetStore {
         if (!db.objectStoreNames.contains(SETS)) db.createObjectStore(SETS, { keyPath: 'id' });
         if (!db.objectStoreNames.contains(AUDIO)) db.createObjectStore(AUDIO, { keyPath: 'key' });
       };
-      const db = await request(open);
-      const keys = (await request(db.transaction(AUDIO).objectStore(AUDIO).getAllKeys())) as string[];
-      return new SetStore(db, keys);
+      return new SetStore(await request(open));
     } catch {
       return null;
     }
@@ -90,21 +85,37 @@ export class SetStore {
     return request<SavedSet | undefined>(this.db.transaction(SETS).objectStore(SETS).get(id));
   }
 
-  /** Saves the set, storing any of its audio files that aren't stored yet. */
+  /**
+   * Saves the set, storing any of its audio files that aren't stored yet (so autosaves don't
+   * rewrite large files), and lets go of audio that no set uses any more.
+   */
   async save(set: SavedSet, files: ReadonlyMap<string, File>): Promise<void> {
     const tx = this.db.transaction([SETS, AUDIO], 'readwrite');
-    const added: string[] = [];
-    for (const track of set.tracks) {
-      if (this.knownAudio.has(track.audioKey) || added.includes(track.audioKey)) continue;
-      const file = files.get(track.audioKey);
-      if (!file) throw new Error(`Audio for “${track.name}” is not available to save.`);
-      const record: StoredAudio = { key: track.audioKey, file, name: file.name, type: file.type };
-      tx.objectStore(AUDIO).put(record);
-      added.push(track.audioKey);
+    const audio = tx.objectStore(AUDIO);
+    const result = done(tx);
+    try {
+      for (const key of new Set(set.tracks.map((t) => t.audioKey))) {
+        if ((await request(audio.count(key))) > 0) continue;
+        const file = files.get(key);
+        if (!file) {
+          const name = set.tracks.find((t) => t.audioKey === key)?.name;
+          throw new Error(`Audio for “${name}” is not available to save.`);
+        }
+        const record: StoredAudio = { key, file, name: file.name, type: file.type };
+        audio.put(record);
+      }
+      tx.objectStore(SETS).put(set);
+      await pruneAudio(tx);
+    } catch (err) {
+      try {
+        tx.abort();
+      } catch {
+        /* already finished */
+      }
+      await result.catch(() => {});
+      throw err;
     }
-    tx.objectStore(SETS).put(set);
-    await done(tx);
-    for (const key of added) this.knownAudio.add(key);
+    await result;
   }
 
   /** The stored audio files for the given keys (missing ones are left out). */
@@ -123,20 +134,20 @@ export class SetStore {
   /** Deletes a set and any audio no other set uses. */
   async delete(id: string): Promise<void> {
     const tx = this.db.transaction([SETS, AUDIO], 'readwrite');
-    const sets = tx.objectStore(SETS);
-    sets.delete(id);
-    const remaining = await request<SavedSet[]>(sets.getAll());
-    const used = new Set(remaining.flatMap((s) => s.tracks.map((t) => t.audioKey)));
-    const removed: string[] = [];
-    for (const key of this.knownAudio) {
-      if (!used.has(key)) {
-        tx.objectStore(AUDIO).delete(key);
-        removed.push(key);
-      }
-    }
-    await done(tx);
-    for (const key of removed) this.knownAudio.delete(key);
+    const result = done(tx);
+    tx.objectStore(SETS).delete(id);
+    await pruneAudio(tx);
+    await result;
   }
+}
+
+/** Removes audio that no saved set refers to, inside the given read-write transaction. */
+async function pruneAudio(tx: IDBTransaction): Promise<void> {
+  const sets = await request<SavedSet[]>(tx.objectStore(SETS).getAll());
+  const used = new Set(sets.flatMap((s) => s.tracks.map((t) => t.audioKey)));
+  const audio = tx.objectStore(AUDIO);
+  const keys = (await request(audio.getAllKeys())) as string[];
+  for (const key of keys) if (!used.has(key)) audio.delete(key);
 }
 
 /** How much space saved sets take on this device, if the browser says. */

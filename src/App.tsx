@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DropZone } from './components/DropZone';
+import { ImportButton } from './components/ImportButton';
+import { ImportStatus } from './components/ImportStatus';
 import { LengthPicker } from './components/LengthPicker';
 import { Player } from './components/Player';
 import { SetBar } from './components/SetBar';
@@ -74,8 +76,19 @@ export default function App() {
   );
   const [showLibrary, setShowLibrary] = useState(false);
   const [usage, setUsage] = useState<number | null>(null);
+  // Opening a different set (from the library, an import or Save set) puts the songs back in view.
+  const openSetId = hw.openSet?.id ?? null;
+  const [shownSetId, setShownSetId] = useState(openSetId);
+  if (openSetId !== shownSetId) {
+    setShownSetId(openSetId);
+    setShowLibrary(false);
+  }
+  const importing = hw.importState.status === 'reading';
   const libraryVisible =
-    hw.storageAvailable && (showLibrary || (!hw.restoring && tracks.length === 0 && hw.library.length > 0));
+    hw.storageAvailable &&
+    (showLibrary ||
+      hw.importState.status === 'done' ||
+      (!hw.restoring && tracks.length === 0 && hw.library.length > 0));
   useEffect(() => {
     if (libraryVisible) void storageUsage().then(setUsage);
   }, [libraryVisible, hw.library]);
@@ -147,6 +160,8 @@ export default function App() {
       />
 
       <main>
+        <ImportStatus state={hw.importState} onResolve={hw.resolveImport} onDismiss={hw.dismissImport} />
+
         {libraryVisible && (
           <SetLibrary
             sets={hw.library}
@@ -158,6 +173,9 @@ export default function App() {
               void hw.openSavedSet(id);
             }}
             onDelete={(id) => void hw.deleteSavedSet(id)}
+            onExport={hw.exportSetFile}
+            onImport={(file) => void hw.importSetFile(file)}
+            importing={importing}
             onClose={tracks.length > 0 ? () => setShowLibrary(false) : undefined}
           />
         )}
@@ -181,6 +199,14 @@ export default function App() {
             />
           )}
           <DropZone onFiles={hw.addFiles} compact={tracks.length > 0} />
+          {tracks.length === 0 && (
+            <p className="muted small center">
+              Moving a set from another device?{' '}
+              <ImportButton className="link" onFile={(file) => void hw.importSetFile(file)} disabled={importing}>
+                Import a set file
+              </ImportButton>
+            </p>
+          )}
           {tracks.length > 1 && <p className="muted small">Drag ⠿ to change the order.</p>}
           {hw.notice && (
             <p className="notice" role="status">

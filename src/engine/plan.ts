@@ -1,6 +1,8 @@
 import { excerptLoudness } from './loudness';
-import type { MixPlan, PlanSettings, PlanTrackInput, PlannedSegment } from './types';
+import type { LengthMode, MixPlan, PlanSettings, PlanTrackInput, PlannedSegment } from './types';
 
+/** Most songs one set can hold. */
+export const MAX_TRACKS = 8;
 /** Each track keeps at least this much (or all of it, if shorter) when the set has to be shortened. */
 export const MIN_KEEP_SECONDS = 60;
 export const MAX_FADE_SECONDS = 15;
@@ -25,6 +27,34 @@ export const DEFAULT_SETTINGS: PlanSettings = {
 
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+
+/**
+ * Settings read from storage or a set file, made safe: missing or out-of-range values fall
+ * back to the defaults or the nearest allowed value.
+ */
+export function normalizeSettings(raw: unknown): PlanSettings {
+  const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const d = DEFAULT_SETTINGS;
+  const num = (v: unknown, fallback: number, lo: number, hi: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? clamp(v, lo, hi) : fallback;
+  const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
+  const m = (s.mode && typeof s.mode === 'object' ? s.mode : {}) as Record<string, unknown>;
+  const mode: LengthMode =
+    m.kind === 'full'
+      ? { kind: 'full' }
+      : m.kind === 'target'
+        ? { kind: 'target', seconds: num(m.seconds, 12 * 60, 60, 3 * 3600) }
+        : d.mode;
+  return {
+    mode,
+    fadeLength: num(s.fadeLength, d.fadeLength, 0, MAX_FADE_SECONDS),
+    pause: num(s.pause, d.pause, 0, MAX_PAUSE_SECONDS),
+    endFade: num(s.endFade, d.endFade, 0, 2 * MAX_FADE_SECONDS),
+    keepLastEnding: bool(s.keepLastEnding, d.keepLastEnding),
+    matchLoudness: bool(s.matchLoudness, d.matchLoudness),
+    targetLufs: num(s.targetLufs, d.targetLufs, -30, -6),
+  };
+}
 
 /**
  * Decide how many seconds to remove from each track to shed `excess` seconds in total.

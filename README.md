@@ -32,6 +32,18 @@ you save, songs included, are stored on the device too.
    device: the songs themselves, their order, trims and all settings. After that,
    changes save automatically. *My sets* lists your sets to open or delete, and
    the app reopens your last set on launch with its mix rebuilt and ready to play.
+7. **Move it to another device.** In *My sets*, tap *Export* on a set: you get one
+   file (e.g. `Friday Aufguss.heatwave.zip`) with the songs, order, trims and
+   settings. Where the device can, *Send to a device…* opens the share sheet
+   (AirDrop and so on). On the other device, tap *My sets → Import* (or *Import a
+   set file* on an empty screen, or just drop the file on the page). If that set
+   is already there in a different version, you choose *Replace mine* or *Keep
+   both*.
+
+   A set file is a normal zip, so unzipping it gives you the original songs back
+   (in `songs/`), next to `heatwave-set.json`, which describes the set. Each song
+   is checked against its fingerprint when importing, so a damaged file is caught
+   rather than silently imported.
 
 ## How the mixing works
 
@@ -72,9 +84,9 @@ npx cap init heatwave com.example.heatwave --web-dir dist
 npm run build && npx cap add android && npx cap add ios
 ```
 
-The only piece that needs a native version is saving the finished file:
-[`src/platform/files.ts`](src/platform/files.ts) is the single place to swap
-in a share sheet / Filesystem-plugin implementation. Until then, the PWA can
+The only piece that needs a native version is saving and sharing files (the
+finished mix and set files): [`src/platform/files.ts`](src/platform/files.ts)
+is the single place to swap in a share sheet / Filesystem-plugin implementation. Until then, the PWA can
 already be installed on phones from the browser ("Add to Home Screen").
 
 ## Development
@@ -96,7 +108,8 @@ src/
   worker/        Web Worker that holds decoded audio, analyses, renders, encodes MP3
   audio/         browser decoding + the main-thread client for the worker
   platform/      how finished files are saved (swap per platform)
-  storage/       saved sets in IndexedDB (songs stored once, shared between sets)
+  storage/       saved sets in IndexedDB (songs stored once, shared between sets),
+                 set files for moving sets between devices (a small zip reader/writer)
   components/    SetBar, SetLibrary, DropZone, TrackList, Waveform, LengthPicker, Timeline, Player
   useHeatwave.ts app state: tracks, settings, plan, mix
 tests/          Vitest tests (engine + storage)
@@ -107,4 +120,4 @@ tests/          Vitest tests (engine + storage)
 - Phrase‑aware cuts (detect tempo/phrases so a fade starts at the end of a musical phrase).
 - Optional crossfade mode as an alternative transition style.
 - Per‑song volume nudge and fade length.
-- Export/import a set as one file to move it between devices.
+- Sync sets between devices automatically (would need an account and a server; set files work without one).

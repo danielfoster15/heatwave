@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { decodeAudioBuffer } from './audio/decode';
 import { EngineClient, type RenderJob } from './audio/engineClient';
 import { fingerprint } from './audio/fingerprint';
-import { DEFAULT_SETTINGS, planMix } from './engine/plan';
+import { DEFAULT_SETTINGS, MAX_TRACKS, normalizeSettings, planMix } from './engine/plan';
 import type { MixPlan, PlanSettings, TrackAnalysis } from './engine/types';
 import {
   lastSetId,
@@ -12,9 +12,17 @@ import {
   type SavedSet,
   type SavedTrack,
 } from './storage/sets';
+import {
+  buildSetFile,
+  isSetFile,
+  readSetFile,
+  sameSet,
+  SetFileError,
+  setFileName,
+  type ImportedSet,
+} from './storage/setFile';
 import { TRACK_COLORS, trackTitle } from './ui/format';
 
-export const MAX_TRACKS = 8;
 export const LENGTH_OPTIONS = [12, 13, 14, 15];
 
 export interface TrackItem {
@@ -59,6 +67,14 @@ export type ExportState =
 
 export type SaveState = { status: 'idle' | 'saving' | 'saved' } | { status: 'error'; message: string };
 
+export type ImportState =
+  | { status: 'idle' }
+  | { status: 'reading'; fileName: string }
+  /** A different version of this set is already on the device: replace it, or keep both? */
+  | { status: 'conflict'; incoming: ImportedSet; existing: SavedSet }
+  | { status: 'done'; message: string }
+  | { status: 'error'; message: string };
+
 const AUDIO_EXTENSIONS = /\.(mp3|wav|wave|flac|ogg|oga|opus|m4a|mp4|aac|aif|aiff|caf|webm|weba)$/i;
 export const ACCEPT_ATTR = 'audio/*,.mp3,.wav,.flac,.ogg,.oga,.opus,.m4a,.aac,.aif,.aiff,.caf,.webm';
 
@@ -89,6 +105,26 @@ const toSavedTracks = (tracks: TrackItem[]): SavedTrack[] =>
 
 const snapshotOf = (name: string, settings: PlanSettings, tracks: SavedTrack[]) => JSON.stringify([name, settings, tracks]);
 
+const filesOf = (tracks: TrackItem[]) => new Map(tracks.filter((t) => t.audioKey).map((t) => [t.audioKey!, t.file]));
+
+const recordOf = (open: OpenSetInfo, settings: PlanSettings, tracks: TrackItem[], totalDuration: number): SavedSet => ({
+  id: open.id,
+  name: open.name,
+  createdAt: open.createdAt,
+  updatedAt: Date.now(),
+  settings,
+  tracks: toSavedTracks(tracks),
+  totalDuration,
+});
+
+/** "Friday Aufguss" → "Friday Aufguss (2)" if that name is taken. */
+function copyName(name: string, sets: SavedSet[]): string {
+  const taken = new Set(sets.map((s) => s.name));
+  let n = 2;
+  while (taken.has(`${name} (${n})`)) n++;
+  return `${name} (${n})`;
+}
+
 function describeSaveError(err: unknown): string {
   if (err instanceof DOMException && err.name === 'QuotaExceededError') {
     return "There isn't enough space on this device to save these songs.";
@@ -114,6 +150,7 @@ export function useHeatwave() {
   /** True until the last-opened set (if any) has been reopened at startup. */
   const [restoring, setRestoring] = useState(true);
   const lastSnapshot = useRef('');
+  const [importState, setImportState] = useState<ImportState>({ status: 'idle' });
 
   const decodeQueue = useRef<Promise<void>>(Promise.resolve());
   const renderJob = useRef<RenderJob | null>(null);
@@ -152,43 +189,14 @@ export function useHeatwave() {
   );
 
   const tracksRef = useRef(tracks);
+  // Async work (imports) needs to know what's in the workspace when it finishes.
+  const unsavedRef = useRef(false);
+  const openSetIdRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     tracksRef.current = tracks;
-  }, [tracks]);
-
-  const addFiles = useCallback(
-    (files: File[]) => {
-      const audio = files.filter(isAudioFile);
-      const skippedType = files.length - audio.length;
-      const room = MAX_TRACKS - liveIds.current.size;
-      const accepted = audio.slice(0, Math.max(0, room));
-      const messages: string[] = [];
-      if (skippedType > 0) messages.push(`${skippedType} file${skippedType > 1 ? 's' : ''} skipped (not audio).`);
-      if (audio.length > accepted.length) messages.push(`A set can hold up to ${MAX_TRACKS} tracks.`);
-      setNotice(messages.length ? messages.join(' ') : null);
-      if (accepted.length === 0) return;
-
-      const used = new Set(tracksRef.current.map((t) => t.color));
-      const items: TrackItem[] = accepted.map((file) => {
-        const color = TRACK_COLORS.find((c) => !used.has(c)) ?? TRACK_COLORS[used.size % TRACK_COLORS.length];
-        used.add(color);
-        return {
-          id: newId(),
-          file,
-          name: trackTitle(file.name),
-          color,
-          status: 'loading',
-          audioKey: null,
-          windowStart: null,
-          trimStart: null,
-          trimEnd: null,
-        };
-      });
-      setTracks((prev) => [...prev, ...items]);
-      enqueueDecode(items);
-    },
-    [enqueueDecode],
-  );
+    unsavedRef.current = !openSet && tracks.length > 0;
+    openSetIdRef.current = openSet?.id ?? null;
+  }, [tracks, openSet]);
 
   const removeTrack = useCallback((id: string) => {
     liveIds.current.delete(id);
@@ -341,11 +349,9 @@ export function useHeatwave() {
     autoRender.current = false;
   }, []);
 
-  const loadSet = useCallback(
-    async (s: SetStore, id: string) => {
-      const set = await s.get(id);
-      if (!set) return;
-      const audio = await s.loadAudio(set.tracks.map((t) => t.audioKey));
+  /** Puts a set's songs and settings in the workspace; `open` is its saved identity, if it has one. */
+  const applySet = useCallback(
+    (set: Pick<SavedSet, 'name' | 'settings' | 'tracks'>, audio: ReadonlyMap<string, File>, open: OpenSetInfo | null) => {
       clearWorkspace();
       const items: TrackItem[] = set.tracks.map((t) => {
         const file = audio.get(t.audioKey);
@@ -362,18 +368,28 @@ export function useHeatwave() {
           trimEnd: t.trimEnd,
         };
       });
-      const nextSettings: PlanSettings = { ...DEFAULT_SETTINGS, ...set.settings };
+      const nextSettings = normalizeSettings(set.settings);
       setTracks(items);
       setSettings(nextSettings);
-      setOpenSet({ id: set.id, name: set.name, createdAt: set.createdAt });
-      lastSnapshot.current = snapshotOf(set.name, nextSettings, set.tracks);
-      setSaveState({ status: 'saved' });
-      rememberLastSet(set.id);
+      setOpenSet(open);
+      lastSnapshot.current = open ? snapshotOf(open.name, nextSettings, set.tracks) : '';
+      setSaveState({ status: open ? 'saved' : 'idle' });
+      rememberLastSet(open?.id ?? null);
       // Rebuild the mix as soon as the songs are read, so the set is ready to play.
       autoRender.current = true;
       enqueueDecode(items.filter((i) => i.status === 'loading'));
     },
     [clearWorkspace, enqueueDecode],
+  );
+
+  const loadSet = useCallback(
+    async (s: SetStore, id: string) => {
+      const set = await s.get(id);
+      if (!set) return;
+      const audio = await s.loadAudio(set.tracks.map((t) => t.audioKey));
+      applySet(set, audio, { id: set.id, name: set.name, createdAt: set.createdAt });
+    },
+    [applySet],
   );
 
   const openSavedSet = useCallback((id: string) => (store ? loadSet(store, id) : Promise.resolve()), [store, loadSet]);
@@ -420,6 +436,149 @@ export function useHeatwave() {
     [store, openSet],
   );
 
+  /** Packs a saved set and its songs into one file, for moving it to another device. */
+  const exportSetFile = useCallback(
+    async (id: string): Promise<File> => {
+      if (!store) throw new Error("Saving sets isn't available in this browser.");
+      // For the open set use what's on screen, so a change made a moment ago is included.
+      const live = openSet?.id === id && !busy ? recordOf(openSet, settings, tracks, plan.totalDuration) : null;
+      const record = live ?? (await store.get(id));
+      if (!record) throw new Error('This set is no longer saved on this device.');
+      const audio = live ? filesOf(tracks) : await store.loadAudio(record.tracks.map((t) => t.audioKey));
+      const blob = await buildSetFile(record, audio);
+      return new File([blob], setFileName(record.name), { type: 'application/zip' });
+    },
+    [store, openSet, busy, settings, tracks, plan.totalDuration],
+  );
+
+  /** Saves an imported set on this device, then opens it, unless that would throw away unsaved songs. */
+  const keepImported = useCallback(
+    async (incoming: ImportedSet, target: OpenSetInfo, alreadyHere = false) => {
+      if (!store) return;
+      try {
+        if (!alreadyHere) {
+          requestPersistentStorage();
+          const record: SavedSet = {
+            ...target,
+            updatedAt: Date.now(),
+            settings: incoming.settings,
+            tracks: incoming.tracks,
+            totalDuration: incoming.totalDuration,
+          };
+          await store.save(record, incoming.files);
+          setLibrary(await store.list());
+        }
+        const what = alreadyHere ? `“${target.name}” is already on this device` : `Imported “${target.name}”`;
+        if (alreadyHere && openSetIdRef.current === target.id) {
+          setImportState({ status: 'idle' });
+          setNotice(`${what}, and open now.`);
+        } else if (unsavedRef.current) {
+          setImportState({ status: 'done', message: `${what}. Your current songs aren't saved, so it's waiting in My sets.` });
+        } else {
+          setImportState({ status: 'idle' });
+          await loadSet(store, target.id);
+          setNotice(`${what}.`);
+        }
+      } catch (err) {
+        setImportState({ status: 'error', message: describeSaveError(err) });
+      }
+    },
+    [store, loadSet],
+  );
+
+  /** Reads a set file from another device and adds the set here. */
+  const importSetFile = useCallback(
+    async (file: File) => {
+      setImportState({ status: 'reading', fileName: file.name });
+      let incoming: ImportedSet;
+      try {
+        incoming = await readSetFile(file);
+      } catch (err) {
+        const message = err instanceof SetFileError ? err.message : `This file couldn't be read: ${describeSaveError(err)}`;
+        setImportState({ status: 'error', message });
+        return;
+      }
+      if (!store) {
+        // This browser can't keep sets, but the set can still be used right now.
+        setImportState({ status: 'idle' });
+        applySet(incoming, incoming.files, null);
+        setNotice(`Opened “${incoming.name}”. This browser can't save sets, so it won't be kept after you close the page.`);
+        return;
+      }
+      try {
+        const existing = incoming.id ? await store.get(incoming.id) : undefined;
+        if (!existing) {
+          await keepImported(incoming, { id: incoming.id ?? newId('s'), name: incoming.name, createdAt: incoming.createdAt });
+        } else if (sameSet(existing, incoming)) {
+          await keepImported(incoming, existing, true);
+        } else {
+          setImportState({ status: 'conflict', incoming, existing });
+        }
+      } catch (err) {
+        setImportState({ status: 'error', message: describeSaveError(err) });
+      }
+    },
+    [store, applySet, keepImported],
+  );
+
+  /** Answers the "already on this device" question. */
+  const resolveImport = useCallback(
+    (choice: 'replace' | 'copy' | 'cancel') => {
+      if (importState.status !== 'conflict' || choice === 'cancel') {
+        setImportState({ status: 'idle' });
+        return;
+      }
+      const { incoming, existing } = importState;
+      setImportState({ status: 'reading', fileName: '' });
+      if (choice === 'replace') {
+        void keepImported(incoming, { id: existing.id, name: incoming.name, createdAt: existing.createdAt });
+      } else {
+        void keepImported(incoming, { id: newId('s'), name: copyName(incoming.name, library), createdAt: Date.now() });
+      }
+    },
+    [importState, keepImported, library],
+  );
+
+  const addFiles = useCallback(
+    (files: File[]) => {
+      // A set file from another device: import it instead of adding songs.
+      const setFile = files.find(isSetFile);
+      if (setFile) {
+        void importSetFile(setFile);
+        return;
+      }
+      const audio = files.filter(isAudioFile);
+      const skippedType = files.length - audio.length;
+      const room = MAX_TRACKS - liveIds.current.size;
+      const accepted = audio.slice(0, Math.max(0, room));
+      const messages: string[] = [];
+      if (skippedType > 0) messages.push(`${skippedType} file${skippedType > 1 ? 's' : ''} skipped (not audio).`);
+      if (audio.length > accepted.length) messages.push(`A set can hold up to ${MAX_TRACKS} tracks.`);
+      setNotice(messages.length ? messages.join(' ') : null);
+      if (accepted.length === 0) return;
+
+      const used = new Set(tracksRef.current.map((t) => t.color));
+      const items: TrackItem[] = accepted.map((file) => {
+        const color = TRACK_COLORS.find((c) => !used.has(c)) ?? TRACK_COLORS[used.size % TRACK_COLORS.length];
+        used.add(color);
+        return {
+          id: newId(),
+          file,
+          name: trackTitle(file.name),
+          color,
+          status: 'loading',
+          audioKey: null,
+          windowStart: null,
+          trimStart: null,
+          trimEnd: null,
+        };
+      });
+      setTracks((prev) => [...prev, ...items]);
+      enqueueDecode(items);
+    },
+    [enqueueDecode, importSetFile],
+  );
+
   // Open the store, list saved sets and reopen the set that was open last time.
   useEffect(() => {
     let active = true;
@@ -445,19 +604,10 @@ export function useHeatwave() {
   // Autosave the open set shortly after any change.
   useEffect(() => {
     if (!store || !openSet || busy) return;
-    const saved = toSavedTracks(tracks);
-    const snapshot = snapshotOf(openSet.name, settings, saved);
+    const record = recordOf(openSet, settings, tracks, plan.totalDuration);
+    const snapshot = snapshotOf(openSet.name, settings, record.tracks);
     if (snapshot === lastSnapshot.current) return;
-    const files = new Map(tracks.filter((t) => t.audioKey).map((t) => [t.audioKey!, t.file]));
-    const record: SavedSet = {
-      id: openSet.id,
-      name: openSet.name,
-      createdAt: openSet.createdAt,
-      updatedAt: Date.now(),
-      settings,
-      tracks: saved,
-      totalDuration: plan.totalDuration,
-    };
+    const files = filesOf(tracks);
     const handle = setTimeout(async () => {
       setSaveState({ status: 'saving' });
       try {
@@ -517,5 +667,11 @@ export function useHeatwave() {
     openSavedSet,
     newSet,
     deleteSavedSet,
+    // Moving sets between devices
+    exportSetFile,
+    importSetFile,
+    importState,
+    resolveImport,
+    dismissImport: () => setImportState({ status: 'idle' }),
   };
 }
