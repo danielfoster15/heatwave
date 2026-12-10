@@ -26,8 +26,10 @@ export type LengthMode = { kind: 'full' } | { kind: 'target'; seconds: number };
 
 export interface PlanSettings {
   mode: LengthMode;
-  /** Desired crossfade length between tracks, seconds. */
-  crossfade: number;
+  /** How long each song fades out before a transition, and the next one fades in, seconds. */
+  fadeLength: number;
+  /** Silence between one song fading out and the next fading in, seconds. */
+  pause: number;
   /** Fade-out length used when the final track has to be cut short, seconds. */
   endFade: number;
   /** When the last track must be shortened, drop its beginning instead of its ending, so the set ends on the song's real ending. */
@@ -55,7 +57,7 @@ export interface PlannedSegment {
   /** Fade lengths at the start and end of the excerpt, seconds. */
   fadeIn: number;
   fadeOut: number;
-  /** Shape of the fades: crossfades are equal-power; fades from/to silence are smooth. */
+  /** Shape of the fades: fade-ins rise quickly (sine) so the next song arrives promptly; fade-outs ease away (S-curve). */
   fadeInShape: FadeShape;
   fadeOutShape: FadeShape;
   /** Gain applied to this track, dB. */
@@ -69,13 +71,13 @@ export interface PlannedSegment {
   isCut: boolean;
 }
 
-export type FadeShape = 'equal-power' | 'smooth';
+export type FadeShape = 'sine' | 'smooth';
 
 export interface MixPlan {
   segments: PlannedSegment[];
   /** Exact length of the finished mix, seconds. */
   totalDuration: number;
-  /** Length of the set if nothing were cut (tracks with crossfades), seconds. */
+  /** Length of the set if nothing were cut (all songs plus the pauses between them), seconds. */
   naturalDuration: number;
   /** False when the tracks are too short to reach the requested length. */
   feasible: boolean;

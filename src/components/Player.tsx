@@ -13,11 +13,14 @@ interface Props {
   onPlay(): void;
 }
 
-/** Which song is "on" at time t: the boundary between two songs is the middle of their crossfade. */
+/** Which song is "on" at time t: the switch happens halfway through the pause between two songs. */
 function currentIndex(plan: MixPlan, t: number): number {
   let index = 0;
   plan.segments.forEach((seg, i) => {
-    if (i > 0 && t >= seg.outStart + seg.fadeIn / 2) index = i;
+    if (i === 0) return;
+    const prev = plan.segments[i - 1];
+    const prevEnd = prev.outStart + prev.srcEnd - prev.srcStart;
+    if (t >= (prevEnd + seg.outStart) / 2) index = i;
   });
   return index;
 }

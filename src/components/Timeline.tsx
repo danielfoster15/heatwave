@@ -11,7 +11,7 @@ interface Props {
   onSeek?(seconds: number): void;
 }
 
-/** The finished set laid out in time: one bar per song on alternating lanes, crossfades overlapping. */
+/** The finished set laid out in time: one bar per song, fades drawn as soft edges, pauses as gaps. */
 export function Timeline({ plan, tracks, currentTime, onSeek }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const seeking = useRef(false);
@@ -53,10 +53,9 @@ export function Timeline({ plan, tracks, currentTime, onSeek }: Props) {
           const style: CSSProperties = {
             left: `${(seg.outStart / total) * 100}%`,
             width: `${(length / total) * 100}%`,
-            top: i % 2 === 0 ? 0 : '50%',
             background: meta.get(seg.id)?.color ?? '#888',
-            maskImage: `linear-gradient(to right, transparent 0%, #000 ${fadeIn}%, #000 ${fadeOut}%, transparent 100%)`,
-            WebkitMaskImage: `linear-gradient(to right, rgba(0,0,0,.15) 0%, #000 ${fadeIn}%, #000 ${fadeOut}%, rgba(0,0,0,.15) 100%)`,
+            maskImage: `linear-gradient(to right, rgba(0,0,0,.2) 0%, #000 ${fadeIn}%, #000 ${fadeOut}%, rgba(0,0,0,.2) 100%)`,
+            WebkitMaskImage: `linear-gradient(to right, rgba(0,0,0,.2) 0%, #000 ${fadeIn}%, #000 ${fadeOut}%, rgba(0,0,0,.2) 100%)`,
           };
           return (
             <div key={seg.id} className="timeline-seg" style={style} title={meta.get(seg.id)?.name}>

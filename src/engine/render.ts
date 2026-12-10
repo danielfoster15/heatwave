@@ -15,7 +15,7 @@ export interface RenderOptions {
 /** Gain of a fade-in at progress p (0..1). Fade-outs use the mirror image. */
 function fadeCurve(shape: FadeShape, p: number): number {
   const s = Math.sin((p * Math.PI) / 2);
-  return shape === 'equal-power' ? s : s * s;
+  return shape === 'sine' ? s : s * s;
 }
 
 interface FrameSegment {

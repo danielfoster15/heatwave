@@ -25,13 +25,31 @@ const minutes = (m: number) => m * 60;
 const settings = (overrides: Partial<PlanSettings> = {}): PlanSettings => ({ ...DEFAULT_SETTINGS, ...overrides });
 
 describe('planMix', () => {
-  it('keeps everything in full-length mode, overlapping tracks by the crossfade', () => {
+  it('keeps everything in full-length mode: fade out, 1 s of silence, fade in', () => {
     const plan = planMix([track('a', 200), track('b', 180), track('c', 240)], settings({ mode: { kind: 'full' } }));
-    expect(plan.totalDuration).toBeCloseTo(200 + 180 + 240 - 2 * 8, 6);
-    expect(plan.segments.map((s) => s.outStart)).toEqual([0, 192, 364]);
+    expect(plan.totalDuration).toBeCloseTo(200 + 180 + 240 + 2 * 1, 6);
+    expect(plan.segments.map((s) => s.outStart)).toEqual([0, 201, 382]);
     expect(plan.segments.every((s) => !s.isCut)).toBe(true);
-    expect(plan.segments[1].fadeIn).toBe(8);
-    expect(plan.segments[0].fadeOut).toBe(8);
+    const [a, b, c] = plan.segments;
+    expect(a.fadeOut).toBe(4);
+    expect(b.fadeIn).toBe(4);
+    expect(b.fadeOut).toBe(4);
+    expect(c.fadeIn).toBe(4);
+    // Songs never overlap: the next one starts exactly one pause after the previous ends.
+    expect(b.outStart - (a.outStart + a.srcEnd - a.srcStart)).toBeCloseTo(1, 9);
+    expect(c.outStart - (b.outStart + b.srcEnd - b.srcStart)).toBeCloseTo(1, 9);
+  });
+
+  it('uses the chosen pause and fade lengths', () => {
+    const plan = planMix(
+      [track('a', 200), track('b', 180)],
+      settings({ mode: { kind: 'full' }, pause: 2.5, fadeLength: 6 }),
+    );
+    const [a, b] = plan.segments;
+    expect(b.outStart - (a.srcEnd - a.srcStart)).toBeCloseTo(2.5, 9);
+    expect(a.fadeOut).toBe(6);
+    expect(b.fadeIn).toBe(6);
+    expect(plan.totalDuration).toBeCloseTo(382.5, 9);
   });
 
   for (const target of [12, 13, 14, 15]) {
@@ -58,8 +76,10 @@ describe('planMix', () => {
     expect(b.srcStart).toBe(0);
     expect(d.srcEnd).toBeCloseTo(236, 6); // last track ends on its real ending
     expect(d.srcStart).toBeGreaterThan(0);
-    expect(a.fadeInShape).toBe('smooth');
-    expect(d.fadeOut).toBeLessThan(1);
+    expect(a.fadeIn).toBeLessThan(0.1); // the set starts on the song's natural beginning
+    expect(b.fadeIn).toBe(4);
+    expect(d.fadeIn).toBe(4);
+    expect(d.fadeOut).toBeLessThan(1); // and ends on its natural ending
   });
 
   it('fades the set out when the last track keeps its start instead', () => {
@@ -88,8 +108,8 @@ describe('planMix', () => {
   it('reports a shortfall when the tracks are too short', () => {
     const plan = planMix([track('a', 180), track('b', 180), track('c', 180)], settings({ mode: { kind: 'target', seconds: minutes(12) } }));
     expect(plan.feasible).toBe(false);
-    expect(plan.shortfall).toBeCloseTo(720 - (540 - 16), 6);
-    expect(plan.totalDuration).toBeCloseTo(540 - 16, 6);
+    expect(plan.shortfall).toBeCloseTo(720 - (540 + 2), 6);
+    expect(plan.totalDuration).toBeCloseTo(540 + 2, 6);
   });
 
   it('matches loudness to the target', () => {
@@ -115,9 +135,10 @@ describe('planMix', () => {
     expect(b.srcStart).toBe(b.windowMax);
   });
 
-  it('shortens crossfades for very short tracks', () => {
-    const plan = planMix([track('a', 12), track('b', 300)], settings({ mode: { kind: 'full' } }));
-    expect(plan.segments[0].fadeOut).toBeCloseTo(4, 6);
+  it('shortens fades for very short tracks', () => {
+    const plan = planMix([track('a', 9), track('b', 300)], settings({ mode: { kind: 'full' } }));
+    expect(plan.segments[0].fadeOut).toBeCloseTo(3, 6);
+    expect(plan.segments[1].fadeIn).toBe(4);
   });
 
   it('handles a single track', () => {

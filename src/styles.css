@@ -571,6 +571,22 @@ main {
   gap: 6px;
 }
 
+.transition-settings {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 6px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.transition-caption {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
 .slider-label {
   display: flex;
   flex-wrap: wrap;
@@ -643,7 +659,7 @@ input[type='range'] {
 
 .timeline-lanes {
   position: relative;
-  height: 46px;
+  height: 34px;
   border-radius: 10px;
   background: rgba(0, 0, 0, 0.22);
 }
@@ -655,8 +671,8 @@ input[type='range'] {
 
 .timeline-seg {
   position: absolute;
-  height: calc(50% - 2px);
-  margin-top: 1px;
+  top: 3px;
+  bottom: 3px;
   border-radius: 6px;
   display: flex;
   align-items: center;

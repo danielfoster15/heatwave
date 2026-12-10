@@ -46,20 +46,37 @@ export function LengthPicker({ settings, plan, trackCount, onChange }: Props) {
 
       {trackCount > 0 && <LengthSummary plan={plan} settings={settings} trackCount={trackCount} />}
 
-      <label className="slider-row">
-        <span className="slider-label">
-          <span>Crossfade between songs</span>
-          <strong>{settings.crossfade} s</strong>
-        </span>
-        <input
-          type="range"
-          min={2}
-          max={16}
-          step={1}
-          value={settings.crossfade}
-          onChange={(e) => onChange({ crossfade: Number(e.target.value) })}
-        />
-      </label>
+      <div className="transition-settings">
+        <p className="transition-caption">Between songs: fade out, pause, fade in</p>
+        <label className="slider-row">
+          <span className="slider-label">
+            <span>Fade out / fade in</span>
+            <strong>{settings.fadeLength} s</strong>
+          </span>
+          <input
+            type="range"
+            min={1}
+            max={10}
+            step={1}
+            value={settings.fadeLength}
+            onChange={(e) => onChange({ fadeLength: Number(e.target.value) })}
+          />
+        </label>
+        <label className="slider-row">
+          <span className="slider-label">
+            <span>Pause between songs</span>
+            <strong>{settings.pause === 0 ? 'none' : `${settings.pause} s`}</strong>
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={5}
+            step={0.5}
+            value={settings.pause}
+            onChange={(e) => onChange({ pause: Number(e.target.value) })}
+          />
+        </label>
+      </div>
 
       <details className="more-options">
         <summary>More options</summary>
@@ -121,7 +138,8 @@ function LengthSummary({ plan, settings, trackCount }: { plan: MixPlan; settings
   if (!plan.feasible && settings.mode.kind === 'target') {
     return (
       <p className="summary warn" role="status">
-        Your songs add up to <strong>{formatTime(plan.naturalDuration)}</strong> with crossfades —{' '}
+        Your songs add up to <strong>{formatTime(plan.naturalDuration)}</strong>
+        {trackCount > 1 && settings.pause > 0 ? ' including the pauses' : ''} —{' '}
         <strong>{formatSpan(plan.shortfall)}</strong> short of {settings.mode.seconds / 60} minutes. Add another song or
         choose <em>Full</em>.
       </p>
@@ -131,7 +149,6 @@ function LengthSummary({ plan, settings, trackCount }: { plan: MixPlan; settings
   return (
     <p className="summary" role="status">
       <strong>{formatTime(plan.totalDuration)}</strong> set · {trackCount} {trackCount === 1 ? 'song' : 'songs'}
-      {trackCount > 1 && ` · ${trackCount - 1} crossfade${trackCount > 2 ? 's' : ''}`}
       {cut > 1 && <> · {formatSpan(cut)} trimmed</>}
     </p>
   );

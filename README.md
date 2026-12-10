@@ -2,8 +2,9 @@
 
 Music set tool for sauna masters. Give it 3–4 songs, put them in order, pick a
 session length (12, 13, 14 or 15 minutes, or the full length), and it builds
-one continuous track. It crossfades the songs, trims them to fit the time
-exactly, and keeps the volume steady from start to finish. Play it in the app
+one continuous track. Between songs it fades out, pauses for a second and fades
+the next song in. It trims the songs to fit the time exactly and keeps every song
+at the same volume. Play it in the app
 or download it as WAV or MP3.
 
 Everything runs on the device. Songs are never uploaded, and once the app has
@@ -31,15 +32,15 @@ browser dependencies (unit-tested in Node, reusable in a native app).
 | Step | What happens | File |
 | --- | --- | --- |
 | Analysis | Measures each song's loudness the way broadcasters do (ITU‑R BS.1770 / EBU R128 LUFS), finds leading/trailing silence, and draws the waveform. | `analysis.ts`, `loudness.ts` |
-| Fitting | Removes exactly the time needed to hit the target. Longer songs give up more; every song keeps at least a minute. Earlier songs are cut at the end; the last song is entered later so the set **ends on its real ending** (optional). | `plan.ts` |
+| Fitting | Removes exactly the time needed to hit the target (songs + pauses). Longer songs give up more; every song keeps at least a minute. Earlier songs are cut at the end; the last song is entered later so the set **ends on its real ending** (optional). | `plan.ts` |
 | Loudness | Measures the loudness of the *part that's actually used* and turns every song to the same level (−14 LUFS by default, −11 with "Louder"). | `plan.ts` |
-| Crossfades | Equal‑power curves (constant loudness through the blend), 8 s by default, adjustable. Smooth fade‑in/out at the very start and end. | `render.ts` |
+| Transitions | Each song fades out, then 1 s of true silence, then the next song fades in (fade 4 s and pause 1 s by default, both adjustable). Leading/trailing silence in the files is removed first, so the pause is exactly what you set. The set starts on the first song's natural beginning and, if the last song isn't cut, ends on its natural ending. | `plan.ts`, `render.ts` |
 | Safety | A look‑ahead peak limiter at −1 dBFS catches anything the level matching pushed too high, so nothing clips. | `limiter.ts` |
 | Output | 44.1 kHz 16‑bit WAV (dithered) or 320 kbps MP3 (LAME compiled to WebAssembly). | `wav.ts`, `worker/engine.worker.ts` |
 
 In a test mix of four songs ranging from −25.6 to −7.5 LUFS (an 18 dB spread),
-the result measured an even −14.0 LUFS (loudness range 0.0 LU on ffmpeg's
-EBU R128 meter), with no clipping and an exact length.
+every song came out at −14.0 LUFS on ffmpeg's EBU R128 meter, with no
+clipping and an exact length.
 
 ## Tech stack
 
@@ -92,6 +93,7 @@ tests/engine/    Vitest tests
 
 ## Ideas for later
 
-- Beat‑matched transitions (detect tempo/phrases and land crossfades on bar lines).
+- Phrase‑aware cuts (detect tempo/phrases so a fade starts at the end of a musical phrase).
+- Optional crossfade mode as an alternative transition style.
 - Per‑song volume nudge and fade length.
 - Save and reload sets; preset session lengths per sauna.
