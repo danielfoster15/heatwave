@@ -1,2 +1,97 @@
 # heatwave
-Music set tool for creating 12 minute sauna playlists for sauna masters
+
+Music set tool for sauna masters. Give it 3–4 songs, put them in order, pick a
+session length (12, 13, 14 or 15 minutes, or the full length), and it builds
+one continuous track. It crossfades the songs, trims them to fit the time
+exactly, and keeps the volume steady from start to finish. Play it in the app
+or download it as WAV or MP3.
+
+Everything runs on the device. Songs are never uploaded, and once the app has
+been opened once it also works offline (saunas rarely have good Wi‑Fi).
+
+## Using it
+
+1. **Add songs.** Drop files on the page or tap to choose them. Any format the
+   browser can decode works: MP3, WAV, FLAC, OGG/Opus, M4A/AAC (Safari/Chrome).
+2. **Set the order.** Drag the ⠿ handle (touch: press and hold). Keyboard:
+   focus the handle, Space, arrow keys, Space.
+3. **Pick the length.** 12–15 min or *Full*. A length your songs can't reach is
+   greyed out, and the app tells you how much music is missing.
+4. **Optional:** each song's waveform shows the part that will play. When a song
+   is shortened you can drag that part sideways (or use ←/→ on it) to choose,
+   say, the chorus instead of the intro.
+5. **Create my set**, then press play or download it. The big clock shows the
+   time *remaining*, and the timeline shows which song is on.
+
+## How the mixing works
+
+All of this lives in [`src/engine`](src/engine), plain TypeScript with no
+browser dependencies (unit-tested in Node, reusable in a native app).
+
+| Step | What happens | File |
+| --- | --- | --- |
+| Analysis | Measures each song's loudness the way broadcasters do (ITU‑R BS.1770 / EBU R128 LUFS), finds leading/trailing silence, and draws the waveform. | `analysis.ts`, `loudness.ts` |
+| Fitting | Removes exactly the time needed to hit the target. Longer songs give up more; every song keeps at least a minute. Earlier songs are cut at the end; the last song is entered later so the set **ends on its real ending** (optional). | `plan.ts` |
+| Loudness | Measures the loudness of the *part that's actually used* and turns every song to the same level (−14 LUFS by default, −11 with "Louder"). | `plan.ts` |
+| Crossfades | Equal‑power curves (constant loudness through the blend), 8 s by default, adjustable. Smooth fade‑in/out at the very start and end. | `render.ts` |
+| Safety | A look‑ahead peak limiter at −1 dBFS catches anything the level matching pushed too high, so nothing clips. | `limiter.ts` |
+| Output | 44.1 kHz 16‑bit WAV (dithered) or 320 kbps MP3 (LAME compiled to WebAssembly). | `wav.ts`, `worker/engine.worker.ts` |
+
+In a test mix of four songs ranging from −25.6 to −7.5 LUFS (an 18 dB spread),
+the result measured an even −14.0 LUFS (loudness range 0.0 LU on ffmpeg's
+EBU R128 meter), with no clipping and an exact length.
+
+## Tech stack
+
+- **Vite + React + TypeScript**: a single interactive screen with heavy client-side processing.
+- **Web Audio `decodeAudioData`** for decoding all formats; mixing runs in a **Web Worker** so the UI stays smooth.
+- **@dnd-kit** for drag-and-drop that works with mouse, touch and keyboard.
+- **vite-plugin-pwa**: installable to the home screen, works offline.
+- **Vitest** for the engine tests (including a check against ffmpeg's loudness meter when ffmpeg is installed).
+
+### Android and iOS (next step)
+
+The plan is [Capacitor](https://capacitorjs.com): it packages this same web app
+as a native Android/iOS app, and the Web Audio code keeps working inside it
+(React Native couldn't run it). Roughly:
+
+```bash
+npm i @capacitor/core @capacitor/cli @capacitor/android @capacitor/ios
+npx cap init heatwave com.example.heatwave --web-dir dist
+npm run build && npx cap add android && npx cap add ios
+```
+
+The only piece that needs a native version is saving the finished file:
+[`src/platform/files.ts`](src/platform/files.ts) is the single place to swap
+in a share sheet / Filesystem-plugin implementation. Until then, the PWA can
+already be installed on phones from the browser ("Add to Home Screen").
+
+## Development
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm test           # engine unit tests
+npm run typecheck
+npm run lint
+npm run build      # production build in dist/ (static files, host anywhere)
+```
+
+## Project layout
+
+```
+src/
+  engine/        loudness, analysis, planning, limiter, renderer, WAV (pure TS)
+  worker/        Web Worker that holds decoded audio, analyses, renders, encodes MP3
+  audio/         browser decoding + the main-thread client for the worker
+  platform/      how finished files are saved (swap per platform)
+  components/    DropZone, TrackList, Waveform, LengthPicker, Timeline, Player
+  useHeatwave.ts app state: tracks, settings, plan, mix
+tests/engine/    Vitest tests
+```
+
+## Ideas for later
+
+- Beat‑matched transitions (detect tempo/phrases and land crossfades on bar lines).
+- Per‑song volume nudge and fade length.
+- Save and reload sets; preset session lengths per sauna.
