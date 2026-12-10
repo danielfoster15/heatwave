@@ -2,15 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DropZone } from './components/DropZone';
 import { LengthPicker } from './components/LengthPicker';
 import { Player } from './components/Player';
+import { SetBar } from './components/SetBar';
+import { SetLibrary } from './components/SetLibrary';
 import { Timeline } from './components/Timeline';
 import { TrackList } from './components/TrackList';
 import { exportFormats, saveFile } from './platform/files';
+import { storageUsage } from './storage/sets';
 import { useHeatwave, type TrackItem } from './useHeatwave';
 import { mixFileName } from './ui/format';
 import { DownloadIcon, Logo, SparkIcon } from './ui/icons';
 
 /** Plays the original file from a given point, so the user can hear which part of a song is used. */
-function usePreview(beforeStart: () => void) {
+function usePreview(beforeStart: () => void, liveIds: string[]) {
   const audio = useRef<HTMLAudioElement | null>(null);
   const urls = useRef(new Map<string, string>());
   const [previewingId, setPreviewingId] = useState<string | null>(null);
@@ -39,17 +42,25 @@ function usePreview(beforeStart: () => void) {
     [beforeStart],
   );
 
-  const forget = useCallback(
-    (id: string) => {
-      if (previewingId === id) stop();
-      const url = urls.current.get(id);
-      if (url) URL.revokeObjectURL(url);
+  // Let go of previews for songs that are no longer in the set.
+  const idsKey = liveIds.join(',');
+  useEffect(() => {
+    const live = new Set(idsKey.split(','));
+    for (const [id, url] of urls.current) {
+      if (live.has(id)) continue;
+      URL.revokeObjectURL(url);
       urls.current.delete(id);
-    },
-    [previewingId, stop],
-  );
+    }
+    setPreviewingId((current) => {
+      if (current && !live.has(current)) {
+        audio.current?.pause();
+        return null;
+      }
+      return current;
+    });
+  }, [idsKey]);
 
-  return { previewingId, start, stop, forget };
+  return { previewingId, start, stop };
 }
 
 export default function App() {
@@ -57,7 +68,17 @@ export default function App() {
   const { tracks, plan, mix, mp3, settings } = hw;
   const playerAudio = useRef<HTMLAudioElement | null>(null);
   const pausePlayer = useCallback(() => playerAudio.current?.pause(), []);
-  const preview = usePreview(pausePlayer);
+  const preview = usePreview(
+    pausePlayer,
+    tracks.map((t) => t.id),
+  );
+  const [showLibrary, setShowLibrary] = useState(false);
+  const [usage, setUsage] = useState<number | null>(null);
+  const libraryVisible =
+    hw.storageAvailable && (showLibrary || (!hw.restoring && tracks.length === 0 && hw.library.length > 0));
+  useEffect(() => {
+    if (libraryVisible) void storageUsage().then(setUsage);
+  }, [libraryVisible, hw.library]);
 
   // Accept files dropped anywhere on the page (and stop the browser from opening them).
   const { addFiles } = hw;
@@ -108,7 +129,39 @@ export default function App() {
         </div>
       </header>
 
+      <SetBar
+        openSet={hw.openSet}
+        saveState={hw.saveState}
+        trackCount={tracks.length}
+        libraryCount={hw.library.length}
+        suggestedName={`Sauna set ${hw.library.length + 1}`}
+        libraryOpen={libraryVisible}
+        storageAvailable={hw.storageAvailable}
+        onToggleLibrary={() => setShowLibrary(!libraryVisible)}
+        onSaveAs={hw.saveAs}
+        onRename={hw.renameOpenSet}
+        onNew={() => {
+          hw.newSet();
+          setShowLibrary(false);
+        }}
+      />
+
       <main>
+        {libraryVisible && (
+          <SetLibrary
+            sets={hw.library}
+            openSetId={hw.openSet?.id ?? null}
+            hasUnsavedWork={hw.hasUnsavedWork}
+            usage={usage}
+            onOpen={(id) => {
+              setShowLibrary(false);
+              void hw.openSavedSet(id);
+            }}
+            onDelete={(id) => void hw.deleteSavedSet(id)}
+            onClose={tracks.length > 0 ? () => setShowLibrary(false) : undefined}
+          />
+        )}
+
         <section className="card" aria-labelledby="step-songs">
           <h2 id="step-songs">
             <span className="step">1</span> Songs, in playing order
@@ -119,11 +172,10 @@ export default function App() {
               plan={plan}
               previewingId={preview.previewingId}
               onMove={hw.moveTrack}
-              onRemove={(id) => {
-                preview.forget(id);
-                hw.removeTrack(id);
-              }}
-              onWindowChange={hw.setWindowStart}
+              onRemove={hw.removeTrack}
+              onMoveWindow={hw.moveWindow}
+              onTrim={hw.trimTrack}
+              onReset={hw.resetTrack}
               onPreview={preview.start}
               onStopPreview={preview.stop}
             />
@@ -150,7 +202,14 @@ export default function App() {
           <h2 id="step-length">
             <span className="step">2</span> Session length
           </h2>
-          <LengthPicker settings={settings} plan={plan} trackCount={plan.segments.length} onChange={hw.updateSettings} />
+          <LengthPicker
+            settings={settings}
+            plan={plan}
+            trackCount={plan.segments.length}
+            hasTrims={hw.hasTrims}
+            onChange={hw.updateSettings}
+            onResetTrims={hw.resetAllTrims}
+          />
           {hasPlan && plan.segments.length > 0 && <Timeline plan={plan} tracks={trackMeta} />}
         </section>
 

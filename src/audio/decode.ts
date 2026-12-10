@@ -6,9 +6,9 @@ type OfflineCtor = typeof OfflineAudioContext;
 /**
  * Decode any audio file the browser understands (WAV, MP3, FLAC, OGG, AAC/M4A, …)
  * to planar float PCM at the mixing sample rate. The browser does the resampling.
+ * Note: the browser takes ownership of `data` (it is detached afterwards).
  */
-export async function decodeAudioFile(file: File, sampleRate = OUTPUT_SAMPLE_RATE): Promise<PcmAudio> {
-  const data = await file.arrayBuffer();
+export async function decodeAudioBuffer(data: ArrayBuffer, sampleRate = OUTPUT_SAMPLE_RATE): Promise<PcmAudio> {
   const Ctor: OfflineCtor =
     window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext: OfflineCtor }).webkitOfflineAudioContext;
   const ctx = new Ctor(2, sampleRate, sampleRate);

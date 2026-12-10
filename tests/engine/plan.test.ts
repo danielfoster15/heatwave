@@ -18,7 +18,7 @@ function track(id: string, seconds: number, opts: { loudness?: number; start?: n
     hopPowers: new Float32Array(hops).fill(power),
     waveform: new Float32Array(10),
   };
-  return { id, analysis, windowStart: null };
+  return { id, analysis, windowStart: null, trimStart: null, trimEnd: null };
 }
 
 const minutes = (m: number) => m * 60;
@@ -146,6 +146,61 @@ describe('planMix', () => {
     expect(plan.totalDuration).toBeCloseTo(720, 6);
     expect(plan.segments[0].srcStart).toBe(0);
     expect(plan.segments[0].fadeOut).toBe(10);
+  });
+});
+
+describe('user trims', () => {
+  it('plays exactly the trimmed parts in full/custom mode', () => {
+    const tracks = [track('a', 200), track('b', 180), track('c', 240)];
+    tracks[0].trimEnd = 150;
+    tracks[1].trimStart = 20;
+    tracks[1].trimEnd = 120;
+    const plan = planMix(tracks, settings({ mode: { kind: 'full' } }));
+    const [a, b, c] = plan.segments;
+    expect([a.srcStart, a.srcEnd]).toEqual([0, 150]);
+    expect([b.srcStart, b.srcEnd]).toEqual([20, 120]);
+    expect([c.srcStart, c.srcEnd]).toEqual([0, 240]);
+    expect(plan.totalDuration).toBeCloseTo(150 + 100 + 240 + 2, 9);
+    expect(a.isCut && b.isCut && !c.isCut).toBe(true);
+  });
+
+  it('lets a trimmed part slide anywhere in the song, but not an untrimmed one', () => {
+    const tracks = [track('a', 200), track('b', 180)];
+    tracks[0].trimStart = 30;
+    tracks[0].trimEnd = 90;
+    const [a, b] = planMix(tracks, settings({ mode: { kind: 'full' } })).segments;
+    expect([a.windowMin, a.windowMax]).toEqual([0, 140]);
+    expect(b.windowMax - b.windowMin).toBe(0);
+  });
+
+  it('fits a target length inside the trims', () => {
+    const tracks = [track('a', 400), track('b', 400)];
+    tracks[0].trimStart = 50;
+    tracks[0].trimEnd = 350;
+    const plan = planMix(tracks, settings({ mode: { kind: 'target', seconds: 600 } }));
+    const [a, b] = plan.segments;
+    expect(plan.totalDuration).toBeCloseTo(600, 6);
+    expect(a.srcStart).toBe(50);
+    expect(a.srcEnd).toBeLessThanOrEqual(350);
+    expect(b.srcEnd).toBeCloseTo(400, 6);
+  });
+
+  it('reports a shortfall when trims make the set too short for the target', () => {
+    const tracks = [track('a', 400), track('b', 400)];
+    tracks[0].trimEnd = 100;
+    tracks[1].trimEnd = 100;
+    const plan = planMix(tracks, settings({ mode: { kind: 'target', seconds: 720 } }));
+    expect(plan.feasible).toBe(false);
+    expect(plan.shortfall).toBeCloseTo(720 - 201, 6);
+  });
+
+  it('keeps a trimmed part at least 10 s long and inside the file', () => {
+    const t = track('a', 200);
+    t.trimStart = 195;
+    t.trimEnd = 190;
+    const [a] = planMix([t], settings({ mode: { kind: 'full' } })).segments;
+    expect(a.srcEnd).toBeLessThanOrEqual(200);
+    expect(a.srcEnd - a.srcStart).toBeCloseTo(10, 9);
   });
 });
 

@@ -28,12 +28,25 @@ interface Props {
   previewingId: string | null;
   onMove(fromId: string, toId: string): void;
   onRemove(id: string): void;
-  onWindowChange(id: string, start: number | null): void;
+  onMoveWindow(id: string, start: number): void;
+  onTrim(id: string, edge: 'start' | 'end', value: number): void;
+  onReset(id: string): void;
   onPreview(track: TrackItem, from: number): void;
   onStopPreview(): void;
 }
 
-export function TrackList({ tracks, plan, previewingId, onMove, onRemove, onWindowChange, onPreview, onStopPreview }: Props) {
+export function TrackList({
+  tracks,
+  plan,
+  previewingId,
+  onMove,
+  onRemove,
+  onMoveWindow,
+  onTrim,
+  onReset,
+  onPreview,
+  onStopPreview,
+}: Props) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 120, tolerance: 6 } }),
@@ -57,7 +70,9 @@ export function TrackList({ tracks, plan, previewingId, onMove, onRemove, onWind
               segment={segmentById.get(track.id)}
               previewing={previewingId === track.id}
               onRemove={() => onRemove(track.id)}
-              onWindowChange={(start) => onWindowChange(track.id, start)}
+              onMoveWindow={(start) => onMoveWindow(track.id, start)}
+              onTrim={(edge, value) => onTrim(track.id, edge, value)}
+              onReset={() => onReset(track.id)}
               onPreview={(from) => onPreview(track, from)}
               onStopPreview={onStopPreview}
             />
@@ -74,12 +89,14 @@ interface CardProps {
   segment?: PlannedSegment;
   previewing: boolean;
   onRemove(): void;
-  onWindowChange(start: number | null): void;
+  onMoveWindow(start: number): void;
+  onTrim(edge: 'start' | 'end', value: number): void;
+  onReset(): void;
   onPreview(from: number): void;
   onStopPreview(): void;
 }
 
-function TrackCard({ track, index, segment, previewing, onRemove, onWindowChange, onPreview, onStopPreview }: CardProps) {
+function TrackCard({ track, index, segment, previewing, onRemove, onMoveWindow, onTrim, onReset, onPreview, onStopPreview }: CardProps) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
     id: track.id,
   });
@@ -108,6 +125,7 @@ function TrackCard({ track, index, segment, previewing, onRemove, onWindowChange
   }
 
   const gain = segment && Math.abs(segment.gainDb) >= 0.5 ? segment.gainDb : null;
+  const customised = track.trimStart !== null || track.trimEnd !== null || track.windowStart !== null;
 
   return (
     <li ref={setNodeRef} style={style} className={`track-card ${isDragging ? 'dragging' : ''} ${track.status}`}>
@@ -152,8 +170,9 @@ function TrackCard({ track, index, segment, previewing, onRemove, onWindowChange
             analysis={analysis}
             segment={segment}
             color={track.color}
-            onWindowChange={onWindowChange}
-            label={`Part of ${track.name} used in the mix`}
+            name={track.name}
+            onMove={onMoveWindow}
+            onTrim={onTrim}
           />
           <div className="track-foot">
             <span className="chip">{Number.isFinite(analysis.loudness) ? `${analysis.loudness.toFixed(1)} LUFS` : 'silent'}</span>
@@ -163,14 +182,16 @@ function TrackCard({ track, index, segment, previewing, onRemove, onWindowChange
                 {gain.toFixed(1)} dB
               </span>
             )}
-            {segment?.isCut && segment.windowMax - segment.windowMin > 0.05 && (
+            {segment && (
               <span className="hint">
-                {track.windowStart === null ? (
-                  'Drag the waveform to pick the part'
-                ) : (
-                  <button type="button" className="link" onClick={() => onWindowChange(null)}>
-                    Reset to automatic
+                {customised ? (
+                  <button type="button" className="link" onClick={onReset}>
+                    Reset this song
                   </button>
+                ) : segment.windowMax - segment.windowMin > 0.05 ? (
+                  'Drag the edges to trim, the middle to move'
+                ) : (
+                  'Drag the edges to trim'
                 )}
               </span>
             )}

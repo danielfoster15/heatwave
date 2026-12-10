@@ -5,6 +5,8 @@ import type { MixPlan, PlanSettings, PlanTrackInput, PlannedSegment } from './ty
 export const MIN_KEEP_SECONDS = 60;
 export const MAX_FADE_SECONDS = 15;
 export const MAX_PAUSE_SECONDS = 10;
+/** Shortest excerpt a user can trim a song down to. */
+export const MIN_TRIM_SECONDS = 10;
 /** Tiny fades where the set starts or ends on a song's natural start/end, only to avoid clicks. */
 const CLICK_GUARD_IN = 0.02;
 const CLICK_GUARD_OUT = 0.3;
@@ -42,6 +44,19 @@ export function allocateCuts(lengths: number[], excess: number): number[] {
   return lengths.map((_, i) => room[i] + floors[i] * share);
 }
 
+/** The part of a song that may be used: the user's trims, or the song minus leading/trailing silence. */
+export function trackBounds(track: PlanTrackInput): [number, number] {
+  const { contentStart, contentEnd, duration } = track.analysis;
+  const minLength = Math.min(MIN_TRIM_SECONDS, duration);
+  let lo = clamp(track.trimStart ?? contentStart, 0, duration);
+  let hi = clamp(track.trimEnd ?? contentEnd, 0, duration);
+  if (hi - lo < minLength) {
+    hi = Math.min(duration, lo + minLength);
+    lo = Math.max(0, hi - minLength);
+  }
+  return [lo, hi];
+}
+
 /**
  * Lay the songs out one after another: each transition is a fade-out, a short silence,
  * then a fade-in. In a target mode, songs are shortened so the whole set lasts exactly
@@ -55,10 +70,11 @@ export function planMix(tracks: PlanTrackInput[], settings: PlanSettings): MixPl
   const pause = clamp(settings.pause, 0, MAX_PAUSE_SECONDS);
   const fade = clamp(settings.fadeLength, 0, MAX_FADE_SECONDS);
   const pauses = pause * (tracks.length - 1);
-  const contentLengths = tracks.map((t) => Math.max(0, t.analysis.contentEnd - t.analysis.contentStart));
-  const naturalDuration = sum(contentLengths) + pauses;
+  const bounds = tracks.map(trackBounds);
+  const available = bounds.map(([lo, hi]) => hi - lo);
+  const naturalDuration = sum(available) + pauses;
 
-  let used = contentLengths.slice();
+  let used = available.slice();
   let feasible = true;
   let shortfall = 0;
 
@@ -68,8 +84,8 @@ export function planMix(tracks: PlanTrackInput[], settings: PlanSettings): MixPl
       feasible = false;
       shortfall = target - naturalDuration;
     } else {
-      const cuts = allocateCuts(contentLengths, naturalDuration - target);
-      used = contentLengths.map((L, i) => L - cuts[i]);
+      const cuts = allocateCuts(available, naturalDuration - target);
+      used = available.map((L, i) => L - cuts[i]);
       // Absorb floating-point residue in the last track so the length is exact.
       used[used.length - 1] += target - (sum(used) + pauses);
     }
@@ -81,16 +97,27 @@ export function planMix(tracks: PlanTrackInput[], settings: PlanSettings): MixPl
   tracks.forEach((track, i) => {
     const { analysis } = track;
     const length = used[i];
-    const windowMin = analysis.contentStart;
-    const windowMax = Math.max(windowMin, analysis.contentEnd - length);
+    const [lo, hi] = bounds[i];
+    const trimmed = track.trimStart !== null || track.trimEnd !== null;
 
     let srcStart: number;
-    if (track.windowStart !== null) {
-      srcStart = clamp(track.windowStart, windowMin, windowMax);
-    } else if (i === last && last > 0 && settings.keepLastEnding) {
-      srcStart = windowMax; // drop the beginning, keep the real ending
+    let windowMin: number;
+    let windowMax: number;
+    if (settings.mode.kind === 'full') {
+      // Custom/full length: exactly the trimmed part. A trimmed part can be slid anywhere in the song.
+      srcStart = lo;
+      windowMin = trimmed ? 0 : lo;
+      windowMax = trimmed ? Math.max(0, analysis.duration - length) : lo;
     } else {
-      srcStart = windowMin;
+      windowMin = lo;
+      windowMax = Math.max(lo, hi - length);
+      if (track.windowStart !== null) {
+        srcStart = clamp(track.windowStart, windowMin, windowMax);
+      } else if (i === last && last > 0 && settings.keepLastEnding) {
+        srcStart = windowMax; // drop the beginning, keep the real ending
+      } else {
+        srcStart = windowMin;
+      }
     }
     const srcEnd = srcStart + length;
     const startsMidSong = srcStart > analysis.contentStart + 0.5;
@@ -122,7 +149,7 @@ export function planMix(tracks: PlanTrackInput[], settings: PlanSettings): MixPl
       loudness,
       windowMin,
       windowMax,
-      isCut: length < contentLengths[i] - 0.5,
+      isCut: length < analysis.contentEnd - analysis.contentStart - 0.5,
     });
     cursor += length + (i < last ? pause : 0);
   });

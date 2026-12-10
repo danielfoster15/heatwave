@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { decodeAudioFile } from './audio/decode';
+import { decodeAudioBuffer } from './audio/decode';
 import { EngineClient, type RenderJob } from './audio/engineClient';
+import { fingerprint } from './audio/fingerprint';
 import { DEFAULT_SETTINGS, planMix } from './engine/plan';
 import type { MixPlan, PlanSettings, TrackAnalysis } from './engine/types';
+import {
+  lastSetId,
+  rememberLastSet,
+  requestPersistentStorage,
+  SetStore,
+  type SavedSet,
+  type SavedTrack,
+} from './storage/sets';
 import { TRACK_COLORS, trackTitle } from './ui/format';
 
 export const MAX_TRACKS = 8;
@@ -16,14 +25,25 @@ export interface TrackItem {
   status: 'loading' | 'ready' | 'error';
   error?: string;
   analysis?: TrackAnalysis;
+  /** Fingerprint of the file's contents (known once it has been read); used to store it once. */
+  audioKey: string | null;
   /** User-chosen start of the used excerpt (seconds), or null for automatic. */
   windowStart: number | null;
+  /** User-chosen in and out points (seconds), or null for the song's own start/end. */
+  trimStart: number | null;
+  trimEnd: number | null;
 }
 
 export interface TrackMeta {
   id: string;
   name: string;
   color: string;
+}
+
+export interface OpenSetInfo {
+  id: string;
+  name: string;
+  createdAt: number;
 }
 
 export type MixState =
@@ -37,13 +57,15 @@ export type ExportState =
   | { status: 'encoding'; progress: number }
   | { status: 'error'; message: string };
 
+export type SaveState = { status: 'idle' | 'saving' | 'saved' } | { status: 'error'; message: string };
+
 const AUDIO_EXTENSIONS = /\.(mp3|wav|wave|flac|ogg|oga|opus|m4a|mp4|aac|aif|aiff|caf|webm|weba)$/i;
 export const ACCEPT_ATTR = 'audio/*,.mp3,.wav,.flac,.ogg,.oga,.opus,.m4a,.aac,.aif,.aiff,.caf,.webm';
 
 const isAudioFile = (file: File) => file.type.startsWith('audio/') || AUDIO_EXTENSIONS.test(file.name);
 
 let idCounter = 0;
-const newId = () => `t${Date.now().toString(36)}${(idCounter++).toString(36)}`;
+const newId = (prefix = 't') => `${prefix}${Date.now().toString(36)}${(idCounter++).toString(36)}`;
 
 /** A compact fingerprint of everything that affects the rendered audio. */
 export function planKey(plan: MixPlan): string {
@@ -53,32 +75,92 @@ export function planKey(plan: MixPlan): string {
   );
 }
 
+const toSavedTracks = (tracks: TrackItem[]): SavedTrack[] =>
+  tracks
+    .filter((t) => t.status === 'ready' && t.audioKey)
+    .map((t) => ({
+      audioKey: t.audioKey!,
+      name: t.name,
+      color: t.color,
+      trimStart: t.trimStart,
+      trimEnd: t.trimEnd,
+      windowStart: t.windowStart,
+    }));
+
+const snapshotOf = (name: string, settings: PlanSettings, tracks: SavedTrack[]) => JSON.stringify([name, settings, tracks]);
+
+function describeSaveError(err: unknown): string {
+  if (err instanceof DOMException && err.name === 'QuotaExceededError') {
+    return "There isn't enough space on this device to save these songs.";
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 export function useHeatwave() {
   const engineRef = useRef<EngineClient | null>(null);
   const engine = () => (engineRef.current ??= new EngineClient());
 
   const [tracks, setTracks] = useState<TrackItem[]>([]);
-  // Latest track list for async callbacks (decoding finishes long after the click that started it).
-  const tracksRef = useRef(tracks);
-  useLayoutEffect(() => {
-    tracksRef.current = tracks;
-  }, [tracks]);
   const [settings, setSettings] = useState<PlanSettings>(DEFAULT_SETTINGS);
   const [mix, setMix] = useState<MixState>({ status: 'idle' });
   const [mp3, setMp3] = useState<ExportState>({ status: 'idle' });
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Saved sets.
+  const [store, setStore] = useState<SetStore | null | undefined>(undefined);
+  const [library, setLibrary] = useState<SavedSet[]>([]);
+  const [openSet, setOpenSet] = useState<OpenSetInfo | null>(null);
+  const [saveState, setSaveState] = useState<SaveState>({ status: 'idle' });
+  /** True until the last-opened set (if any) has been reopened at startup. */
+  const [restoring, setRestoring] = useState(true);
+  const lastSnapshot = useRef('');
+
   const decodeQueue = useRef<Promise<void>>(Promise.resolve());
   const renderJob = useRef<RenderJob | null>(null);
+  const autoRender = useRef(false);
+  /** Ids of the tracks in the workspace, updated immediately (async work checks it). */
+  const liveIds = useRef(new Set<string>());
 
   const updateTrack = useCallback((id: string, patch: Partial<TrackItem>) => {
     setTracks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
   }, []);
 
+  /** Read, fingerprint, decode and analyse files one at a time (keeps memory predictable on phones). */
+  const enqueueDecode = useCallback(
+    (items: TrackItem[]) => {
+      for (const item of items) {
+        liveIds.current.add(item.id);
+        decodeQueue.current = decodeQueue.current.then(async () => {
+          if (!liveIds.current.has(item.id)) return;
+          try {
+            const data = await item.file.arrayBuffer();
+            const audioKey = item.audioKey ?? (await fingerprint(data, item.file));
+            const pcm = await decodeAudioBuffer(data);
+            const analysis = await engine().addTrack(item.id, pcm);
+            if (!liveIds.current.has(item.id)) {
+              engine().removeTrack(item.id);
+              return;
+            }
+            updateTrack(item.id, { status: 'ready', analysis, audioKey });
+          } catch (err) {
+            updateTrack(item.id, { status: 'error', error: err instanceof Error ? err.message : String(err) });
+          }
+        });
+      }
+    },
+    [updateTrack],
+  );
+
+  const tracksRef = useRef(tracks);
+  useLayoutEffect(() => {
+    tracksRef.current = tracks;
+  }, [tracks]);
+
   const addFiles = useCallback(
     (files: File[]) => {
       const audio = files.filter(isAudioFile);
       const skippedType = files.length - audio.length;
-      const room = MAX_TRACKS - tracksRef.current.length;
+      const room = MAX_TRACKS - liveIds.current.size;
       const accepted = audio.slice(0, Math.max(0, room));
       const messages: string[] = [];
       if (skippedType > 0) messages.push(`${skippedType} file${skippedType > 1 ? 's' : ''} skipped (not audio).`);
@@ -90,32 +172,26 @@ export function useHeatwave() {
       const items: TrackItem[] = accepted.map((file) => {
         const color = TRACK_COLORS.find((c) => !used.has(c)) ?? TRACK_COLORS[used.size % TRACK_COLORS.length];
         used.add(color);
-        return { id: newId(), file, name: trackTitle(file.name), color, status: 'loading', windowStart: null };
+        return {
+          id: newId(),
+          file,
+          name: trackTitle(file.name),
+          color,
+          status: 'loading',
+          audioKey: null,
+          windowStart: null,
+          trimStart: null,
+          trimEnd: null,
+        };
       });
       setTracks((prev) => [...prev, ...items]);
-
-      // Decode one file at a time to keep memory use predictable on phones.
-      for (const item of items) {
-        decodeQueue.current = decodeQueue.current.then(async () => {
-          if (!tracksRef.current.some((t) => t.id === item.id)) return;
-          try {
-            const pcm = await decodeAudioFile(item.file);
-            const analysis = await engine().addTrack(item.id, pcm);
-            if (!tracksRef.current.some((t) => t.id === item.id)) {
-              engine().removeTrack(item.id);
-              return;
-            }
-            updateTrack(item.id, { status: 'ready', analysis });
-          } catch (err) {
-            updateTrack(item.id, { status: 'error', error: err instanceof Error ? err.message : String(err) });
-          }
-        });
-      }
+      enqueueDecode(items);
     },
-    [updateTrack],
+    [enqueueDecode],
   );
 
   const removeTrack = useCallback((id: string) => {
+    liveIds.current.delete(id);
     setTracks((prev) => prev.filter((t) => t.id !== id));
     engine().removeTrack(id);
   }, []);
@@ -132,19 +208,79 @@ export function useHeatwave() {
     });
   }, []);
 
-  const setWindowStart = useCallback((id: string, windowStart: number | null) => updateTrack(id, { windowStart }), [updateTrack]);
-
   const updateSettings = useCallback((patch: Partial<PlanSettings>) => setSettings((s) => ({ ...s, ...patch })), []);
 
   const readyTracks = useMemo(() => tracks.filter((t) => t.status === 'ready' && t.analysis), [tracks]);
   const planInputs = useMemo(
-    () => readyTracks.map((t) => ({ id: t.id, analysis: t.analysis!, windowStart: t.windowStart })),
+    () =>
+      readyTracks.map((t) => ({
+        id: t.id,
+        analysis: t.analysis!,
+        windowStart: t.windowStart,
+        trimStart: t.trimStart,
+        trimEnd: t.trimEnd,
+      })),
     [readyTracks],
   );
   const plan = useMemo(() => planMix(planInputs, settings), [planInputs, settings]);
   const busy = tracks.some((t) => t.status === 'loading');
   const currentKey = useMemo(() => planKey(plan), [plan]);
   const isStale = mix.status === 'ready' && mix.key !== currentKey;
+  const hasTrims = tracks.some((t) => t.trimStart !== null || t.trimEnd !== null);
+
+  // Pointer handlers need the latest plan and settings without re-subscribing on every change.
+  const planRef = useRef(plan);
+  const settingsRef = useRef(settings);
+  useLayoutEffect(() => {
+    planRef.current = plan;
+    settingsRef.current = settings;
+  }, [plan, settings]);
+
+  /**
+   * Slide the used part of a song. With a target length this picks where the excerpt sits;
+   * in custom/full mode it moves the song's trims, keeping the length.
+   */
+  const moveWindow = useCallback(
+    (id: string, start: number) => {
+      if (settingsRef.current.mode.kind === 'target') {
+        updateTrack(id, { windowStart: start });
+        return;
+      }
+      const seg = planRef.current.segments.find((s) => s.id === id);
+      if (!seg) return;
+      updateTrack(id, { trimStart: start, trimEnd: start + (seg.srcEnd - seg.srcStart) });
+    },
+    [updateTrack],
+  );
+
+  /**
+   * Move one edge of a song's used part. The first time this happens with a target length,
+   * every song keeps exactly the part it plays now, and the set switches to custom length:
+   * from then on the total is whatever the trims add up to.
+   */
+  const trimTrack = useCallback((id: string, edge: 'start' | 'end', value: number) => {
+    const freeze = settingsRef.current.mode.kind === 'target';
+    const segments = new Map(planRef.current.segments.map((s) => [s.id, s]));
+    setTracks((prev) =>
+      prev.map((t) => {
+        let next = t;
+        const seg = segments.get(t.id);
+        if (freeze && seg) next = { ...t, trimStart: seg.srcStart, trimEnd: seg.srcEnd, windowStart: null };
+        if (t.id === id) next = { ...next, ...(edge === 'start' ? { trimStart: value } : { trimEnd: value }) };
+        return next;
+      }),
+    );
+    if (freeze) setSettings((s) => ({ ...s, mode: { kind: 'full' } }));
+  }, []);
+
+  const resetTrack = useCallback(
+    (id: string) => updateTrack(id, { windowStart: null, trimStart: null, trimEnd: null }),
+    [updateTrack],
+  );
+
+  const resetAllTrims = useCallback(() => {
+    setTracks((prev) => prev.map((t) => ({ ...t, windowStart: null, trimStart: null, trimEnd: null })));
+  }, []);
 
   const createMix = useCallback(() => {
     if (plan.segments.length === 0) return;
@@ -174,7 +310,7 @@ export function useHeatwave() {
 
   const exportMp3 = useCallback(async (): Promise<Blob | null> => {
     if (mix.status !== 'ready') return null;
-    const missing = mix.plan.segments.some((s) => !tracksRef.current.some((t) => t.id === s.id));
+    const missing = mix.plan.segments.some((s) => !liveIds.current.has(s.id));
     if (missing) {
       setMp3({ status: 'error', message: 'A track in this mix was removed. Update the mix first.' });
       return null;
@@ -190,29 +326,196 @@ export function useHeatwave() {
     }
   }, [mix]);
 
+  /** Empties the workspace (tracks, mix, pending work) before opening or starting a set. */
+  const clearWorkspace = useCallback(() => {
+    renderJob.current?.cancel();
+    renderJob.current = null;
+    setMix((prev) => {
+      if (prev.status === 'ready') URL.revokeObjectURL(prev.url);
+      return { status: 'idle' };
+    });
+    setMp3({ status: 'idle' });
+    setNotice(null);
+    for (const id of liveIds.current) engine().removeTrack(id);
+    liveIds.current.clear();
+    autoRender.current = false;
+  }, []);
+
+  const loadSet = useCallback(
+    async (s: SetStore, id: string) => {
+      const set = await s.get(id);
+      if (!set) return;
+      const audio = await s.loadAudio(set.tracks.map((t) => t.audioKey));
+      clearWorkspace();
+      const items: TrackItem[] = set.tracks.map((t) => {
+        const file = audio.get(t.audioKey);
+        return {
+          id: newId(),
+          file: file ?? new File([], t.name),
+          name: t.name,
+          color: t.color,
+          status: file ? 'loading' : 'error',
+          error: file ? undefined : 'The audio for this song is missing.',
+          audioKey: t.audioKey,
+          windowStart: t.windowStart,
+          trimStart: t.trimStart,
+          trimEnd: t.trimEnd,
+        };
+      });
+      const nextSettings: PlanSettings = { ...DEFAULT_SETTINGS, ...set.settings };
+      setTracks(items);
+      setSettings(nextSettings);
+      setOpenSet({ id: set.id, name: set.name, createdAt: set.createdAt });
+      lastSnapshot.current = snapshotOf(set.name, nextSettings, set.tracks);
+      setSaveState({ status: 'saved' });
+      rememberLastSet(set.id);
+      // Rebuild the mix as soon as the songs are read, so the set is ready to play.
+      autoRender.current = true;
+      enqueueDecode(items.filter((i) => i.status === 'loading'));
+    },
+    [clearWorkspace, enqueueDecode],
+  );
+
+  const openSavedSet = useCallback((id: string) => (store ? loadSet(store, id) : Promise.resolve()), [store, loadSet]);
+
+  /** Start saving the current songs as a new set; from then on changes are saved automatically. */
+  const saveAs = useCallback(
+    (name: string) => {
+      if (!store) return;
+      requestPersistentStorage();
+      const info = { id: newId('s'), name: name.trim() || 'Untitled set', createdAt: Date.now() };
+      lastSnapshot.current = '';
+      setOpenSet(info);
+      setSaveState({ status: 'saving' });
+      rememberLastSet(info.id);
+    },
+    [store],
+  );
+
+  const renameOpenSet = useCallback((name: string) => {
+    setOpenSet((current) => (current ? { ...current, name: name.trim() || current.name } : current));
+  }, []);
+
+  const newSet = useCallback(() => {
+    clearWorkspace();
+    setTracks([]);
+    setSettings(DEFAULT_SETTINGS);
+    setOpenSet(null);
+    setSaveState({ status: 'idle' });
+    lastSnapshot.current = '';
+    rememberLastSet(null);
+  }, [clearWorkspace]);
+
+  const deleteSavedSet = useCallback(
+    async (id: string) => {
+      if (!store) return;
+      await store.delete(id);
+      if (openSet?.id === id) {
+        setOpenSet(null);
+        setSaveState({ status: 'idle' });
+        rememberLastSet(null);
+      }
+      setLibrary(await store.list());
+    },
+    [store, openSet],
+  );
+
+  // Open the store, list saved sets and reopen the set that was open last time.
+  useEffect(() => {
+    let active = true;
+    void SetStore.open().then(async (s) => {
+      if (!active) return;
+      setStore(s);
+      try {
+        if (!s) return;
+        const sets = await s.list();
+        if (!active) return;
+        setLibrary(sets);
+        const last = lastSetId();
+        if (last && liveIds.current.size === 0 && sets.some((x) => x.id === last)) await loadSet(s, last);
+      } finally {
+        if (active) setRestoring(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadSet]);
+
+  // Autosave the open set shortly after any change.
+  useEffect(() => {
+    if (!store || !openSet || busy) return;
+    const saved = toSavedTracks(tracks);
+    const snapshot = snapshotOf(openSet.name, settings, saved);
+    if (snapshot === lastSnapshot.current) return;
+    const files = new Map(tracks.filter((t) => t.audioKey).map((t) => [t.audioKey!, t.file]));
+    const record: SavedSet = {
+      id: openSet.id,
+      name: openSet.name,
+      createdAt: openSet.createdAt,
+      updatedAt: Date.now(),
+      settings,
+      tracks: saved,
+      totalDuration: plan.totalDuration,
+    };
+    const handle = setTimeout(async () => {
+      setSaveState({ status: 'saving' });
+      try {
+        await store.save(record, files);
+        lastSnapshot.current = snapshot;
+        setSaveState({ status: 'saved' });
+        setLibrary(await store.list());
+      } catch (err) {
+        setSaveState({ status: 'error', message: describeSaveError(err) });
+      }
+    }, 400);
+    return () => clearTimeout(handle);
+  }, [store, openSet, tracks, settings, busy, plan.totalDuration]);
+
+  // After opening a saved set, build its mix once every song has been read.
+  useEffect(() => {
+    if (!autoRender.current || busy) return;
+    autoRender.current = false;
+    // Decoding finishes asynchronously, so the effect is the moment the set becomes playable.
+    // eslint-disable-next-line react/set-state-in-effect
+    if (plan.segments.length > 0 && (plan.feasible || settings.mode.kind === 'full')) createMix();
+  }, [busy, plan, settings.mode.kind, createMix]);
+
   // Free the mix's memory when the page goes away.
   useEffect(() => () => renderJob.current?.cancel(), []);
-
-  // Which lengths can be reached with the current tracks.
-  const naturalDuration = plan.naturalDuration;
 
   return {
     tracks,
     settings,
     plan,
-    naturalDuration,
     busy,
     mix,
     isStale,
     mp3,
     notice,
+    hasTrims,
     dismissNotice: () => setNotice(null),
     addFiles,
     removeTrack,
     moveTrack,
-    setWindowStart,
+    moveWindow,
+    trimTrack,
+    resetTrack,
+    resetAllTrims,
     updateSettings,
     createMix,
     exportMp3,
+    // Saved sets
+    storageAvailable: store !== null,
+    restoring,
+    library,
+    openSet,
+    saveState,
+    hasUnsavedWork: !openSet && tracks.length > 0,
+    saveAs,
+    renameOpenSet,
+    openSavedSet,
+    newSet,
+    deleteSavedSet,
   };
 }

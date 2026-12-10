@@ -6,10 +6,13 @@ interface Props {
   settings: PlanSettings;
   plan: MixPlan;
   trackCount: number;
+  /** Songs have been trimmed by hand: "Full" becomes "Custom" (the trimmed parts, as they are). */
+  hasTrims: boolean;
   onChange(patch: Partial<PlanSettings>): void;
+  onResetTrims(): void;
 }
 
-export function LengthPicker({ settings, plan, trackCount, onChange }: Props) {
+export function LengthPicker({ settings, plan, trackCount, hasTrims, onChange, onResetTrims }: Props) {
   const natural = plan.naturalDuration;
   const selected = settings.mode.kind === 'full' ? 'full' : settings.mode.seconds / 60;
 
@@ -39,12 +42,20 @@ export function LengthPicker({ settings, plan, trackCount, onChange }: Props) {
           className={`segment full ${selected === 'full' ? 'selected' : ''}`}
           onClick={() => onChange({ mode: { kind: 'full' } })}
         >
-          <span className="segment-value">Full</span>
+          <span className="segment-value">{hasTrims ? 'Custom' : 'Full'}</span>
           <span className="segment-unit">{trackCount ? formatTime(natural) : 'length'}</span>
         </button>
       </div>
 
-      {trackCount > 0 && <LengthSummary plan={plan} settings={settings} trackCount={trackCount} />}
+      {trackCount > 0 && <LengthSummary plan={plan} settings={settings} trackCount={trackCount} hasTrims={hasTrims} />}
+      {hasTrims && (
+        <p className="muted small">
+          You've trimmed songs by hand, so the set is as long as your trims add up to.{' '}
+          <button type="button" className="link" onClick={onResetTrims}>
+            Undo all trims
+          </button>
+        </p>
+      )}
 
       <div className="transition-settings">
         <p className="transition-caption">Between songs: fade out, pause, fade in</p>
@@ -134,14 +145,24 @@ export function LengthPicker({ settings, plan, trackCount, onChange }: Props) {
   );
 }
 
-function LengthSummary({ plan, settings, trackCount }: { plan: MixPlan; settings: PlanSettings; trackCount: number }) {
+function LengthSummary({
+  plan,
+  settings,
+  trackCount,
+  hasTrims,
+}: {
+  plan: MixPlan;
+  settings: PlanSettings;
+  trackCount: number;
+  hasTrims: boolean;
+}) {
   if (!plan.feasible && settings.mode.kind === 'target') {
     return (
       <p className="summary warn" role="status">
         Your songs add up to <strong>{formatTime(plan.naturalDuration)}</strong>
         {trackCount > 1 && settings.pause > 0 ? ' including the pauses' : ''} —{' '}
-        <strong>{formatSpan(plan.shortfall)}</strong> short of {settings.mode.seconds / 60} minutes. Add another song or
-        choose <em>Full</em>.
+        <strong>{formatSpan(plan.shortfall)}</strong> short of {settings.mode.seconds / 60} minutes. Add another song
+        {hasTrims ? ', undo some trims,' : ''} or choose <em>{hasTrims ? 'Custom' : 'Full'}</em>.
       </p>
     );
   }

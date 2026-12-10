@@ -61,6 +61,201 @@ button:disabled {
   padding: max(20px, env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom));
 }
 
+/* Small buttons, inputs, confirmations */
+.btn.small {
+  min-height: 40px;
+  padding: 6px 14px;
+  border-radius: 12px;
+  font-size: 15px;
+  gap: 6px;
+}
+
+.btn.danger {
+  background: rgba(255, 112, 112, 0.14);
+  border-color: rgba(255, 112, 112, 0.5);
+  color: #ffd0d0;
+}
+
+.btn.danger:hover {
+  background: rgba(255, 112, 112, 0.24);
+}
+
+.text-input {
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 16px;
+}
+
+.text-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(255, 122, 61, 0.25);
+}
+
+.confirm-row {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 179, 92, 0.08);
+  border: 1px solid rgba(255, 179, 92, 0.35);
+  font-size: 14px;
+}
+
+.confirm-row span {
+  margin-right: auto;
+}
+
+.confirm-row.inline {
+  padding: 6px 8px;
+}
+
+/* Set bar */
+.setbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.setbar-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.setbar-title {
+  font-weight: 700;
+  padding-left: 4px;
+}
+
+.set-name {
+  flex: 1 1 160px;
+  font-weight: 700;
+  background: transparent;
+  border-color: transparent;
+}
+
+.set-name:hover {
+  border-color: var(--border);
+}
+
+.save-form {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.save-form .text-input {
+  flex: 1;
+}
+
+.save-badge {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.save-badge.ok {
+  color: #9be1a8;
+}
+
+.save-badge.warn {
+  color: var(--warn);
+  white-space: normal;
+}
+
+.setbar-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #1b0f08;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+/* Library */
+.library-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.library-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.library-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.library-item.current {
+  border-color: rgba(255, 122, 61, 0.5);
+}
+
+.library-info {
+  display: grid;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.library-name {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.library-meta {
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.library-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Header */
 .app-header {
   display: flex;
@@ -435,8 +630,8 @@ main {
   height: 56px;
   border-radius: 10px;
   background: rgba(0, 0, 0, 0.18);
-  overflow: hidden;
   user-select: none;
+  -webkit-user-select: none;
 }
 
 .waveform canvas {
@@ -452,19 +647,93 @@ main {
   cursor: grabbing;
 }
 
+.waveform canvas {
+  border-radius: 10px;
+}
+
 .waveform-window {
   position: absolute;
   top: 0;
   bottom: 0;
-  border: 2px solid;
+  border: 2px solid var(--track-color);
   border-radius: 10px;
   pointer-events: none;
-  opacity: 0.55;
+  opacity: 0.7;
 }
 
 .waveform.movable:hover .waveform-window,
 .waveform.movable:focus-visible .waveform-window {
   opacity: 1;
+}
+
+/* Trim handles: grips sitting just inside each edge of the box, with a generous touch area. */
+.trim-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 30px;
+  z-index: 1;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.trim-handle.end {
+  margin-left: -30px;
+}
+
+.trim-handle::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 30px;
+  margin-top: -15px;
+  border-radius: 4px;
+  background: var(--track-color);
+  box-shadow:
+    0 0 0 2px rgba(18, 13, 10, 0.75),
+    0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.trim-handle.start::before {
+  left: -1px;
+}
+
+.trim-handle.end::before {
+  right: -1px;
+}
+
+.trim-handle:hover::before,
+.trim-handle.active::before,
+.trim-handle:focus-visible::before {
+  height: 40px;
+  margin-top: -20px;
+}
+
+.trim-handle:focus-visible {
+  outline: none;
+}
+
+.trim-time {
+  position: absolute;
+  top: -26px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.trim-handle.start .trim-time {
+  left: -4px;
+}
+
+.trim-handle.end .trim-time {
+  right: -4px;
 }
 
 /* Length picker */

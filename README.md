@@ -8,7 +8,8 @@ at the same volume. Play it in the app
 or download it as WAV or MP3.
 
 Everything runs on the device. Songs are never uploaded, and once the app has
-been opened once it also works offline (saunas rarely have good Wi‑Fi).
+been opened once it also works offline (saunas rarely have good Wi‑Fi). Sets
+you save, songs included, are stored on the device too.
 
 ## Using it
 
@@ -18,11 +19,19 @@ been opened once it also works offline (saunas rarely have good Wi‑Fi).
    focus the handle, Space, arrow keys, Space.
 3. **Pick the length.** 12–15 min or *Full*. A length your songs can't reach is
    greyed out, and the app tells you how much music is missing.
-4. **Optional:** each song's waveform shows the part that will play. When a song
-   is shortened you can drag that part sideways (or use ←/→ on it) to choose,
-   say, the chorus instead of the intro.
+4. **Optional: trim by hand.** Each song's waveform has a box around the part
+   that plays. Drag the box's **edges** to trim the start or end (keyboard: focus
+   a handle, ←/→ = 1 s, Shift = 5 s). The first time you do, every song keeps
+   exactly what it plays now and the length switches to **Custom**: the set
+   becomes as long as your trims add up to, e.g. 12:37. Drag the **middle** of the
+   box to move it, e.g. to the chorus instead of the intro. *Reset this song* and
+   *Undo all trims* put things back.
 5. **Create my set**, then press play or download it. The big clock shows the
    time *remaining*, and the timeline shows which song is on.
+6. **Save it.** Name the set and tap *Save set*. Everything is stored on this
+   device: the songs themselves, their order, trims and all settings. After that,
+   changes save automatically. *My sets* lists your sets to open or delete, and
+   the app reopens your last set on launch with its mix rebuilt and ready to play.
 
 ## How the mixing works
 
@@ -48,7 +57,8 @@ clipping and an exact length.
 - **Web Audio `decodeAudioData`** for decoding all formats; mixing runs in a **Web Worker** so the UI stays smooth.
 - **@dnd-kit** for drag-and-drop that works with mouse, touch and keyboard.
 - **vite-plugin-pwa**: installable to the home screen, works offline.
-- **Vitest** for the engine tests (including a check against ffmpeg's loudness meter when ffmpeg is installed).
+- **IndexedDB** for saved sets: audio files are stored once each by content fingerprint, so a song used in several sets takes space once. The app asks the browser to keep this storage persistent.
+- **Vitest** for the engine and storage tests (including a check against ffmpeg's loudness meter when ffmpeg is installed).
 
 ### Android and iOS (next step)
 
@@ -86,9 +96,10 @@ src/
   worker/        Web Worker that holds decoded audio, analyses, renders, encodes MP3
   audio/         browser decoding + the main-thread client for the worker
   platform/      how finished files are saved (swap per platform)
-  components/    DropZone, TrackList, Waveform, LengthPicker, Timeline, Player
+  storage/       saved sets in IndexedDB (songs stored once, shared between sets)
+  components/    SetBar, SetLibrary, DropZone, TrackList, Waveform, LengthPicker, Timeline, Player
   useHeatwave.ts app state: tracks, settings, plan, mix
-tests/engine/    Vitest tests
+tests/          Vitest tests (engine + storage)
 ```
 
 ## Ideas for later
@@ -96,4 +107,4 @@ tests/engine/    Vitest tests
 - Phrase‑aware cuts (detect tempo/phrases so a fade starts at the end of a musical phrase).
 - Optional crossfade mode as an alternative transition style.
 - Per‑song volume nudge and fade length.
-- Save and reload sets; preset session lengths per sauna.
+- Export/import a set as one file to move it between devices.

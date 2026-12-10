@@ -45,6 +45,9 @@ export interface PlanTrackInput {
   analysis: TrackAnalysis;
   /** User override for where the used part of the track starts (seconds into the song). null = automatic. */
   windowStart: number | null;
+  /** User-chosen in and out points (seconds into the song). null = the song's own start/end, minus silence. */
+  trimStart: number | null;
+  trimEnd: number | null;
 }
 
 export interface PlannedSegment {
@@ -64,10 +67,10 @@ export interface PlannedSegment {
   gainDb: number;
   /** Loudness of the excerpt before gain, LUFS. */
   loudness: number;
-  /** Range the excerpt start can be moved within (for the drag-to-choose UI), seconds. */
+  /** Range the excerpt start can be slid within, keeping its length (for the drag-to-choose UI), seconds. */
   windowMin: number;
   windowMax: number;
-  /** True when part of the song (beyond silence) is left out. */
+  /** True when part of the song (beyond silence) is left out, by fitting or by the user's trims. */
   isCut: boolean;
 }
 

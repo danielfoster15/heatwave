@@ -7,7 +7,7 @@ import type { PcmAudio, PlanSettings } from '../../src/engine/types';
 import { sine, song, SR } from './helpers';
 
 function render(sources: Record<string, PcmAudio>, settings: Partial<PlanSettings>) {
-  const tracks = Object.entries(sources).map(([id, pcm]) => ({ id, analysis: analyzeTrack(pcm), windowStart: null }));
+  const tracks = Object.entries(sources).map(([id, pcm]) => ({ id, analysis: analyzeTrack(pcm), windowStart: null, trimStart: null, trimEnd: null }));
   const plan = planMix(tracks, { ...DEFAULT_SETTINGS, ...settings });
   const chunksL: Float32Array[] = [];
   const chunksR: Float32Array[] = [];
